@@ -31,11 +31,37 @@
         <div class="tabs" id="decBtns">
           <button data-d="Shortlist">Shortlist</button><button data-d="Hold">Hold</button><button data-d="Reject">Reject</button>
         </div>
+        <div id="slotBox" class="hidden notice">
+          <strong>Offer interview slots (recommended)</strong>
+          <p class="small muted">The candidate picks one, and calendar invitations go to you and the candidate automatically.</p>
+          <div class="row">
+            <div><label for="s1">Slot 1</label><input type="datetime-local" id="s1"></div>
+            <div><label for="s2">Slot 2 (optional)</label><input type="datetime-local" id="s2"></div>
+            <div><label for="s3">Slot 3 (optional)</label><input type="datetime-local" id="s3"></div>
+          </div>
+          <div class="row">
+            <div><label for="sMode">Mode</label><select id="sMode"><option>In person</option><option>Video call</option></select></div>
+            <div><label for="sMin">Duration (minutes)</label><input type="number" id="sMin" value="45" min="15" max="180"></div>
+          </div>
+          <label for="sPlace">Venue address or video meeting link</label><input type="text" id="sPlace" maxlength="300">
+          <label for="sEmail">Your email (for the calendar invitation)</label><input type="email" id="sEmail" maxlength="200">
+        </div>
         <label for="dName">Your name</label><input type="text" id="dName" maxlength="120">
         <label for="dComment">Comment (optional)</label><textarea id="dComment" maxlength="1000"></textarea>
         <p class="small" id="dError" style="color:var(--bad)"></p>
         <button id="btnDecide">Submit decision</button>
       </div>
+    </div>
+
+    <div class="card" id="aiSection">
+      <div class="qhead"><h2 style="margin:0">System assessment</h2><button class="small secondary" id="btnPdf">Download report card (PDF)</button></div>
+      <p id="aiSummary"></p>
+      <div id="aiFit"></div>
+      <div class="kv" id="aiKv" style="margin-top:10px"></div>
+    </div>
+    <div class="card hidden" id="rcCard">
+      <h2>Reviewer comments</h2>
+      <p id="rcText"></p>
     </div>
 
     <div class="card">
@@ -135,7 +161,23 @@
     $('kFooter').innerHTML = 'Prepared by ' + esc(co.signature || 'Talent Acquisition Team') + ', ' + esc(co.name || 'EaseBiz HR Solutions Pvt. Ltd.') +
       (co.phone || co.email ? '<br>' + esc([co.phone, co.email].filter(Boolean).join(' | ')) : '') +
       '<br>Confidential: shared for this hiring decision only. Please do not forward or download the videos.';
+    var ai = data.ai;
+    if (ai) {
+      $('aiSummary').textContent = ai.summary || '';
+      $('aiFit').innerHTML = (ai.jdFit || []).length ? '<table class="list"><tr><th>Requirement</th><th>Fit</th><th>Evidence</th></tr>' + ai.jdFit.map(function (j) {
+        return '<tr><td>' + esc(j.requirement) + '</td><td><span class="pill ' + (j.rating === 'Strong' ? 'good' : j.rating === 'Partial' ? 'warn' : 'bad') + '">' + esc(j.rating) + '</span></td><td>' + esc(j.evidence) + '</td></tr>'; }).join('') + '</table>' : '';
+      $('aiKv').innerHTML = '<div>System score</div><div><strong>' + esc(ai.overall) + '/100</strong></div>' +
+        '<div>Communication</div><div>' + esc(ai.communication ? ai.communication.score + '/5 · ' + ai.communication.comment : '') + '</div>' +
+        '<div>Presence on camera</div><div>' + esc(ai.presence ? ai.presence.comment : '') + '</div>';
+    } else { $('aiSummary').textContent = 'Assessment by our reviewer below.'; }
+    SS.show('btnPdf', !!data.hasReport);
+    if (data.reviewerComments) { $('rcText').textContent = data.reviewerComments; SS.show('rcCard', true); }
     if (c.decision) showDecided(c.decision, c.decidedAt, c.decisionComment);
+    if (data.clientInterview) {
+      $('decisionDone').insertAdjacentHTML('beforeend', '<br><strong>Interview booked: ' + esc(SS.fmtDate(data.clientInterview.at)) + ' (' + esc(data.clientInterview.mode) + ').</strong>');
+    } else if (data.slots) {
+      $('decisionDone').insertAdjacentHTML('beforeend', '<br>Interview slots offered; waiting for the candidate to choose.');
+    }
     SS.screen('scrCard');
   }
 
@@ -144,6 +186,15 @@
       '<br><span class="small">Thank you. Our team has been notified. To change your decision, choose again below.</span>';
     SS.show('decisionDone', true);
   }
+
+  $('btnPdf').onclick = function () {
+    var b = this; b.disabled = true; b.textContent = 'Preparing…';
+    SS.api('card.report', { c: token }, 120000).then(function (r) {
+      var url = URL.createObjectURL(SS.base64ToBlob(r.base64, r.mime));
+      var a = document.createElement('a'); a.href = url; a.download = r.name || 'report.pdf'; document.body.appendChild(a); a.click(); a.remove();
+      b.disabled = false; b.textContent = 'Download report card (PDF)';
+    }).catch(function (e) { b.disabled = false; b.textContent = 'Download report card (PDF)'; SS.toast(SS.errText(e), 'bad'); });
+  };
 
   document.addEventListener('click', function (ev) {
     var b = ev.target.closest && ev.target.closest('button[data-file]');
@@ -166,6 +217,7 @@
     var b = ev.target.closest('button[data-d]'); if (!b) return;
     decision = b.getAttribute('data-d');
     Array.prototype.forEach.call(this.children, function (x) { x.classList.toggle('on', x === b); });
+    SS.show('slotBox', decision === 'Shortlist' && !(data && (data.slots || data.clientInterview)));
   };
   $('btnDecide').onclick = function () {
     var btn = this;
@@ -173,7 +225,11 @@
     if (!decision) { $('dError').textContent = 'Please choose Shortlist, Hold or Reject.'; return; }
     if (!$('dName').value.trim()) { $('dError').textContent = 'Please enter your name.'; return; }
     btn.disabled = true; btn.textContent = 'Submitting…';
-    SS.api('card.decide', { c: token, decision: decision, comment: $('dComment').value.trim(), name: $('dName').value.trim() }).then(function () {
+    var slots = decision === 'Shortlist' ? ['s1', 's2', 's3'].map(function (id) { return $(id).value; }).filter(Boolean).map(function (v) { return new Date(v).toISOString(); }) : [];
+    if (slots.length && !$('sPlace').value.trim()) { $('dError').textContent = 'Please add the venue address or meeting link for the interview.'; btn.disabled = false; btn.textContent = 'Submit decision'; return; }
+    SS.api('card.decide', { c: token, decision: decision, comment: $('dComment').value.trim(), name: $('dName').value.trim(),
+                            slots: slots, mode: $('sMode').value, place: $('sPlace').value.trim(), minutes: Number($('sMin').value), email: $('sEmail').value.trim() }).then(function () {
+      if (slots.length) { data.slots = { options: slots }; SS.show('slotBox', false); SS.toast('Slots sent to the candidate. You will receive a calendar invitation once they choose.', 'good'); }
       btn.disabled = false; btn.textContent = 'Submit decision';
       showDecided(decision, new Date().toISOString(), $('dComment').value.trim());
       SS.toast('Decision recorded. Thank you.', 'good');

@@ -190,6 +190,8 @@
 <script src="config.js"></script>
 <script src="common.js"></script>
 <script>
+  function lpaFmt(v){ var n=Number(String(v==null?'':v).replace(/[^0-9.]/g,'')); if(!n) return v||'–'; if(n>=1000) n=n/100000; return String(Math.round(n*100)/100); }
+
 (function () {
   'use strict';
   var $ = SS.$, esc = SS.esc;
@@ -341,7 +343,7 @@
     var words = String(q.text || '').trim().split(/\s+/).filter(Boolean).length;
     if (!String(q.text || '').trim()) out.push('Question is empty');
     if (words > 40) out.push('Longer than 40 words');
-    if (PERSONAL.test(String(q.text))) out.push('Mentions a personal topic');
+    if (PERSONAL.test(String(q.text).replace(/health\s*(and|&)\s*safety|health\s*insurance|health\s*check-?ups?\s*camp|medical\s*(insurance|claims?|policy|benefits?|reimbursements?)|mediclaim|employee\s*health|occupational\s*health/ig, ''))) out.push('Mentions a personal topic');
     if (q.bucket !== 'F' && !String(q.jdRequirement || '').trim()) out.push('No JD requirement linked');
     if ((String(q.text).match(/\?/g) || []).length > 2) out.push('May contain several questions');
     return out;
@@ -437,7 +439,8 @@
     busy(btn, true, 'Drafting… (about a minute)');
     $('qList').innerHTML = '<div class="spinner"></div><p class="center muted">Drafting questions from the JD…</p>';
     api('con.role.generate', { roleId: role.roleId }, 240000).then(function (r) {
-      busy(btn, false); applyRole(r); renderQuestions(r.gaps); tab('tabQuestions'); SS.toast('Question set drafted. Check it, then submit for approval.', 'good');
+      busy(btn, false); applyRole(r); renderQuestions(r.gaps); tab('tabQuestions');
+      SS.toast(r.jdWritten ? 'Full JD written from your brief (see Details) and question set drafted.' : 'Question set drafted. Check it, then submit for approval.', 'good');
     }).catch(function (e) { busy(btn, false); renderQuestions(); SS.toast(SS.errText(e), 'bad'); });
   }
   $('btnGenerate').onclick = generate;
@@ -456,7 +459,23 @@
     mustHaves = (j.mustHaves || []).slice(0, 3).map(function (x) { return { question: x.question || '', expected: x.expected === 'No' ? 'No' : 'Yes' }; });
     role.uncovered = j.uncovered || [];
     $('pasteArea').value = ''; SS.show('pasteBox', false);
-    renderQuestions(); SS.toast('Questions loaded. Click Save draft to keep them.', 'good');
+    renderQuestions();
+    var fj = j.fullJD;
+    if (fj && fj.jd && String(fj.jd).split(/\s+/).length >= 80) {
+      var nm = role.confidential === 'Yes' ? 'our client' : ($('fClient').value.trim() || 'our client');
+      var fix = function (v) { return String(v || '').replace(/\[Company\]/g, nm); };
+      var weak = function (id) { return $(id).value.trim().split(/\s+/).filter(Boolean).length < 12; };
+      $('fJD').value = fix(fj.jd);
+      if (fj.mustHaves && weak('fMust')) $('fMust').value = fix(fj.mustHaves);
+      if (fj.niceToHaves && weak('fNice')) $('fNice').value = fix(fj.niceToHaves);
+      if (fj.clientValues && !$('fValues').value.trim()) $('fValues').value = fix(fj.clientValues);
+      var keepQ = questions.slice(), keepM = mustHaves.slice(), keepU = role.uncovered;
+      saveRole($('btnSaveRole')).then(function () { questions = keepQ; mustHaves = keepM; role.uncovered = keepU; renderQuestions(); return saveQuestions(); })
+        .then(function () { tab('tabQuestions'); renderQuestions(); SS.toast('Full JD saved (see Details) and questions saved.', 'good'); })
+        .catch(function (e) { SS.toast(SS.errText(e), 'bad'); });
+      return;
+    }
+    SS.toast('Questions loaded. Click Save draft to keep them.', 'good');
   };
   function bindQActions() {
     var s = $('aSave'), sub = $('aSubmit'), ap = $('aApprove'), rt = $('aReturn'), cl = $('aClose');
@@ -569,7 +588,7 @@
     autoEvaluate();
     // quick-fit
     var qf = cand.quickFit;
-    $('cQuickFit').innerHTML = qf ? '<div class="kv"><div>Current CTC</div><div>' + esc(qf.currentCTC) + ' LPA</div><div>Expected CTC</div><div>' + esc(qf.expectedCTC) + ' LPA</div><div>Notice period</div><div>' + esc(qf.noticeDays) + ' days</div><div>Location</div><div>' + esc(qf.location) + '</div><div>Will relocate</div><div>' + esc(qf.relocate) + '</div>' +
+    $('cQuickFit').innerHTML = qf ? '<div class="kv"><div>Current CTC</div><div>' + esc(lpaFmt(qf.currentCTC)) + ' LPA</div><div>Expected CTC</div><div>' + esc(lpaFmt(qf.expectedCTC)) + ' LPA</div><div>Notice period</div><div>' + esc(qf.noticeDays) + ' days</div><div>Location</div><div>' + esc(qf.location) + '</div><div>Will relocate</div><div>' + esc(qf.relocate) + '</div>' +
       (qf.mustHaves || []).map(function (m) { return '<div>' + esc(m.question) + '</div><div>' + esc(m.answer) + (m.answer !== m.expected ? ' <span class="pill warn">not met</span>' : '') + '</div>'; }).join('') + '</div>' +
       (cand.quickFitFlags.length ? '<div class="notice warn small">' + cand.quickFitFlags.map(esc).join('<br>') + '</div>' : '') +
       (cand.cvFileId ? '<button class="small secondary" data-file="' + esc(cand.cvFileId) + '" data-kind="cv">Download CV</button>' : '<p class="muted small">No CV uploaded.</p>')
@@ -905,8 +924,10 @@
     var b = this;
     $('detailsError').textContent = '';
     if (!$('fClient').value.trim()) { $('detailsError').textContent = 'Enter the client company first.'; $('fClient').focus(); return; }
+    var jdWords = $('fJD').value.trim() ? $('fJD').value.trim().split(/\s+/).length : 0;
+    if ($('fBrief').value.trim().split(/\s+/).length < 5 && jdWords >= 5 && jdWords < 80) $('fBrief').value = $('fJD').value.trim(); // one-liner typed in the JD box
     if ($('fBrief').value.trim().split(/\s+/).length < 5) { $('detailsError').textContent = 'Write a 2–3 line brief first.'; return; }
-    if ($('fJD').value.trim() && !confirm('Replace the JD already in the form with a new AI-written JD?')) return;
+    if (jdWords >= 80 && !confirm('Replace the JD already in the form with a new AI-written JD?')) return;
     var facts = briefFacts($('fBrief').value);
     applyFacts(facts);
     busy(b, true, 'Writing the JD…');
