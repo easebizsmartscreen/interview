@@ -445,6 +445,7 @@
   }
   $('btnGenerate').onclick = generate;
   $('btnClaudePrompt').onclick = function () {
+    this.style.boxShadow = '';
     api('con.role.prompt', { roleId: role.roleId }).then(function (r) { copy(r.prompt); SS.toast('Prompt copied. Paste it into Claude.', 'good'); })
       .catch(function (e) { SS.toast(SS.errText(e), 'bad'); });
   };
@@ -930,10 +931,12 @@
     if (jdWords >= 80 && !confirm('Replace the JD already in the form with a new AI-written JD?')) return;
     var facts = briefFacts($('fBrief').value);
     applyFacts(facts);
+    // Confidential mandates never go to the free AI service: go straight to the Claude route (JD + questions in one paste).
+    if ($('fConfidential').checked) { claudeRoute('Confidential mandate'); return; }
     busy(b, true, 'Writing the JD…');
     var t0 = Date.now(), tick = setInterval(function () { if (b.disabled) b.textContent = b.textContent.replace(/ \(\d+ s\)$/, '') + ' (' + Math.round((Date.now() - t0) / 1000) + ' s)'; }, 1000);
     api('con.jd.generate', { brief: $('fBrief').value, client: $('fClient').value, level: $('fLevel').value,
-                             confidential: $('fConfidential').checked ? 'Yes' : 'No' }, 240000).then(function (r) {
+                             confidential: $('fConfidential').checked ? 'Yes' : 'No' }, 90000).then(function (r) {
       var f = r.fields || {};
       var num = function (v) { return String(v || '').replace(/[^\d.]/g, ''); };
       if (f.jd) $('fJD').value = f.jd;
@@ -950,8 +953,29 @@
       b.textContent = 'Drafting the questions…';
       return saveRole($('btnSaveRole')).then(function () { tab('tabQuestions'); questions = []; generate(); });
     }).then(function () { clearInterval(tick); busy(b, false); })
-      .catch(function (e) { clearInterval(tick); busy(b, false); $('detailsError').textContent = SS.errText(e); });
+      .catch(function (e) {
+        clearInterval(tick); busy(b, false);
+        // Google's free AI is slow or busy: never leave the recruiter waiting. Switch to the Claude route automatically.
+        if (!role || !questions.length) claudeRoute('Google\'s free AI did not answer in time'); else $('detailsError').textContent = SS.errText(e);
+      });
   };
+
+  /** Saves the role with the brief as its JD and sets up the Claude route: one prompt writes the full JD and the questions. */
+  function claudeRoute(reason) {
+    $('detailsError').textContent = '';
+    if (!$('fTitle').value.trim()) { $('detailsError').textContent = 'Type the role title, then click the button again.'; $('fTitle').focus(); return; }
+    var jdWords = $('fJD').value.trim() ? $('fJD').value.trim().split(/\s+/).length : 0;
+    if (jdWords < 80) $('fJD').value = $('fBrief').value.trim();
+    saveRole($('btnSaveRole')).then(function () {
+      tab('tabQuestions'); questions = []; renderQuestions();
+      SS.show('pasteBox', true);
+      var cp = $('btnClaudePrompt'); cp.classList.remove('secondary'); cp.style.boxShadow = '0 0 0 4px rgba(13,128,128,.35)'; cp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('qList').innerHTML = '<div class="notice"><b>' + esc(reason) + ': use Claude (about 1 minute).</b><ol style="margin:8px 0 0 18px">' +
+        '<li>Click <b>Copy prompt for Claude</b> (highlighted above).</li><li>Paste it into claude.ai and send.</li>' +
+        '<li>Copy Claude\'s whole reply, paste it in the box below and click <b>Load questions</b>.</li></ol>' +
+        '<p class="muted" style="margin:6px 0 0">The full professional JD and the question set are both saved automatically from Claude\'s reply.</p></div>';
+    }).catch(function () {});
+  }
 
   // ---------------- JD auto-read, bulk invite, comparison ----------------
   $('btnReadJD').onclick = function () {
