@@ -1032,7 +1032,9 @@
       .catch(function (e) {
         clearInterval(tick); busy(b, false);
         // Google's free AI is slow or busy: never leave the recruiter waiting. Switch to the Claude route automatically.
-        if (!role || !questions.length) claudeRoute('Google\'s free AI did not answer in time'); else $('detailsError').textContent = SS.errText(e);
+        var why = SS.errText(e) || '';
+        if (/timed? ?out|slow|did not respond|connection/i.test(why)) why = 'Google\'s free AI did not answer in time';
+        if (!role || !questions.length) claudeRoute(why); else $('detailsError').textContent = why;
       });
   };
 
@@ -1046,7 +1048,7 @@
       tab('tabQuestions'); questions = []; renderQuestions();
       SS.show('pasteBox', true);
       var cp = $('btnClaudePrompt'); cp.classList.remove('secondary'); cp.style.boxShadow = '0 0 0 4px rgba(13,128,128,.35)'; cp.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      $('qList').innerHTML = '<div class="notice"><b>' + esc(reason) + ': use Claude (about 1 minute).</b><ol style="margin:8px 0 0 18px">' +
+      $('qList').innerHTML = '<div class="notice"><b>Automatic JD writing did not run.</b> Reason: ' + esc(reason) + '<br><b>Use Claude instead (about 1 minute):</b><ol style="margin:8px 0 0 18px">' +
         '<li>Click <b>Copy prompt for Claude</b> (highlighted above).</li><li>Paste it into claude.ai and send.</li>' +
         '<li>Copy Claude\'s whole reply, paste it in the box below and click <b>Load questions</b>.</li></ol>' +
         '<p class="muted" style="margin:6px 0 0">The full professional JD and the question set are both saved automatically from Claude\'s reply.</p></div>';
