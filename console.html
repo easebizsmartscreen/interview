@@ -375,6 +375,8 @@
     if (role && role.status === 'Draft') acts.push('<button id="aSave" class="secondary">Save draft</button><button id="aSubmit">Submit for approval</button>');
     if (role && role.status === 'Pending approval' && isLead()) acts.push('<button id="aSave" class="secondary">Save changes</button><button id="aApprove">Approve set</button><button id="aReturn" class="secondary">Return with a note</button>');
     if (role && role.status === 'Approved' && isLead()) acts.push('<button id="aClose" class="secondary">Close role</button>');
+    if (role && role.roleId && (isLead() || (me && String(role.createdBy || '').toLowerCase() === String(me.email || '').toLowerCase())))
+      acts.push('<button id="aDeleteRole" class="secondary" style="color:#b42318">Delete role</button>');
     $('qActions').innerHTML = acts.join('');
     bindQActions();
   }
@@ -479,7 +481,23 @@
     SS.toast('Questions loaded. Click Save draft to keep them.', 'good');
   };
   function bindQActions() {
-    var s = $('aSave'), sub = $('aSubmit'), ap = $('aApprove'), rt = $('aReturn'), cl = $('aClose');
+    var s = $('aSave'), sub = $('aSubmit'), ap = $('aApprove'), rt = $('aReturn'), cl = $('aClose'), dr = $('aDeleteRole');
+    if (dr) dr.onclick = function () {
+      var b = this;
+      api('con.role.get', { roleId: role.roleId }).then(function (x) {
+        var n = (x.candidates || []).length;
+        var typed = prompt('Delete the role "' + role.title + '" (' + role.client + ') permanently?\n\n' +
+          (n ? 'This also deletes its ' + n + ' candidate(s), with all their interview videos, photos, CVs and report cards.\n\n' : 'It has no candidates.\n\n') +
+          'This cannot be undone. Type DELETE to confirm.');
+        if (typed === null) return;
+        if (String(typed).trim().toUpperCase() !== 'DELETE') { SS.toast('Not deleted: you did not type DELETE.', 'bad'); return; }
+        busy(b, true, 'Deleting…');
+        return api('con.role.delete', { roleId: role.roleId }, 240000).then(function (r) {
+          SS.toast('Role deleted' + (r.deletedCandidates ? ' with ' + r.deletedCandidates + ' candidate(s)' : ''), 'good');
+          role = null; home();
+        });
+      }).catch(function (e) { busy(b, false); SS.toast(SS.errText(e), 'bad'); });
+    };
     if (s) s.onclick = function () { var b = this; busy(b, true, 'Saving…'); saveQuestions().then(function () { SS.toast('Saved', 'good'); }).catch(function (e) { busy(b, false); SS.toast(SS.errText(e), 'bad'); }); };
     if (sub) sub.onclick = function () {
       var b = this; readQuestions();
@@ -512,15 +530,60 @@
     var approved = role && role.status === 'Approved';
     SS.show('inviteBlocked', !approved); SS.show('inviteForm', approved);
     if (!list.length) { $('candTable').innerHTML = '<p class="muted">No candidates yet.</p>'; return; }
-    $('candTable').innerHTML = '<table class="list"><tr><th>Candidate</th><th>Status</th><th>Quick-fit</th><th>Score</th><th>Integrity</th><th>Client</th></tr>' +
+    candList = list;
+    $('candTable').innerHTML = '<table class="list"><tr><th>Candidate</th><th>Status</th><th>Quick-fit</th><th>Score</th><th>Integrity</th><th>Client</th><th>Actions</th></tr>' +
       list.map(function (c) {
+        var pending = ['Invited', 'In progress'].indexOf(c.status) > -1;
+        var acts = (pending && c.phone ? '<button class="small" data-ca="wa" title="Open WhatsApp with the invitation message">WhatsApp</button> ' : '') +
+          (pending && c.email ? '<button class="small secondary" data-ca="mail" title="Email the invitation again">Email again</button> ' : '') +
+          (pending ? '<button class="small secondary" data-ca="copy" title="Copy the invitation message">Copy message</button> ' : '') +
+          (canDeleteCand(c) ? '<button class="small secondary" data-ca="del" title="Delete this candidate and their interview" style="color:#b42318">Delete</button>' : '');
         return '<tr class="click" data-cand="' + esc(c.candId) + '"><td><strong>' + esc(c.name) + '</strong><br><span class="muted small">Invited ' + esc(SS.fmtDate(c.invitedAt, false)) + '</span></td>' +
           '<td>' + statusPill(c.status) + '</td><td>' + (c.quickFitFlags && c.quickFitFlags.length ? '<span class="pill warn">' + c.quickFitFlags.length + ' flag(s)</span>' : '') + '</td>' +
           '<td>' + (c.overall ? '<strong>' + esc(c.overall) + '</strong> <span class="small muted">' + esc(c.recommendation) + '</span>' : '') + '</td>' +
-          '<td>' + integrityPill(c.integrity) + '</td><td>' + (c.decision ? statusPill(c.decision) : '') + '</td></tr>';
+          '<td>' + integrityPill(c.integrity) + '</td><td>' + (c.decision ? statusPill(c.decision) : '') + '</td>' +
+          '<td style="white-space:nowrap">' + acts + '</td></tr>';
       }).join('') + '</table>';
   }
-  $('candTable').onclick = function (ev) { var tr = ev.target.closest('tr[data-cand]'); if (tr) openCandidate(tr.getAttribute('data-cand')); };
+  var candList = [];
+  function canDeleteCand(c) { return isLead() || (me && String(c.invitedBy || '').toLowerCase() === String(me.email || '').toLowerCase() && !c.shared); }
+
+  /** Resend the invitation for any pending candidate: WhatsApp, email again or copy. Expired or nearly expired links get a fresh deadline. */
+  function resendInvite(c, how, btn) {
+    // Open the WhatsApp window inside the click itself (browsers block pop-ups opened later), then point it at the message.
+    var win = how === 'wa' ? window.open('', '_blank') : null;
+    if (btn) busy(btn, true, '…');
+    return api('con.candidate.resend', { candId: c.candId, sendEmail: how === 'mail' }).then(function (r) {
+      if (btn) busy(btn, false);
+      if (how === 'wa') { if (win && r.whatsapp) win.location.href = r.whatsapp; else if (r.whatsapp) location.href = r.whatsapp; else { if (win) win.close(); SS.toast('No WhatsApp number for this candidate.', 'bad'); } }
+      if (how === 'mail') SS.toast(r.emailed ? 'Invitation emailed again to ' + c.email : 'Email could not be sent. Check SEND_EMAILS in Settings.', r.emailed ? 'good' : 'bad');
+      if (how === 'copy') copy(r.message);
+      if (r.extended) SS.toast('The deadline was extended to ' + SS.fmtDate(r.deadline) + ' so the link works again.', 'good');
+      return r;
+    }).catch(function (e) { if (win) win.close(); if (btn) busy(btn, false); SS.toast(SS.errText(e), 'bad'); });
+  }
+  function deleteCandidate(c, btn) {
+    var typed = prompt('Delete ' + c.name + ' permanently?\n\nThis removes the interview videos, photos, CV, report card and all records for this candidate. It cannot be undone.\n\nType DELETE to confirm.');
+    if (typed === null) return Promise.resolve(false);
+    if (String(typed).trim().toUpperCase() !== 'DELETE') { SS.toast('Not deleted: you did not type DELETE.', 'bad'); return Promise.resolve(false); }
+    if (btn) busy(btn, true, 'Deleting…');
+    return api('con.candidate.delete', { candId: c.candId }).then(function () {
+      SS.toast(c.name + ' deleted', 'good'); return true;
+    }).catch(function (e) { if (btn) busy(btn, false); SS.toast(SS.errText(e), 'bad'); return false; });
+  }
+  $('candTable').onclick = function (ev) {
+    var tr = ev.target.closest('tr[data-cand]'); if (!tr) return;
+    var c = candList.filter(function (x) { return x.candId === tr.getAttribute('data-cand'); })[0];
+    var b = ev.target.closest('button[data-ca]');
+    if (b && c) {
+      ev.stopPropagation();
+      var a = b.getAttribute('data-ca');
+      if (a === 'del') { deleteCandidate(c, b).then(function (ok) { if (ok) api('con.role.get', { roleId: role.roleId }).then(function (x) { renderCandidates(x.candidates); }); }); return; }
+      resendInvite(c, a, b);
+      return;
+    }
+    openCandidate(tr.getAttribute('data-cand'));
+  };
 
   function inviteBox(r) {
     var parts = ['<strong>Invitation ready.</strong>' + (r.emailed ? ' Email sent.' : '')];
@@ -571,6 +634,8 @@
     // actions
     var acts = [];
     if (['Invited', 'In progress'].indexOf(cand.status) > -1) {
+      if (cand.phone) acts.push('<button class="small" data-a="wa">Send invitation on WhatsApp</button>');
+      if (cand.email) acts.push('<button class="small secondary" data-a="mail">Email invitation again</button>');
       acts.push('<button class="small secondary" data-a="copyInvite">Copy invitation link</button>');
       acts.push('<button class="small secondary" data-a="extend">Extend deadline by 24 hours</button>');
       acts.push('<button class="small secondary" data-a="reset">Unlock for a new device</button>');
@@ -584,6 +649,8 @@
     if (cand.scheduledAt && ['Invited', 'In progress'].indexOf(cand.status) > -1) acts.push('<span class="pill info">Scheduled for ' + esc(SS.fmtDate(cand.scheduledAt)) + '</span>');
     if (cand.clientInterview) acts.push('<div class="notice good"><strong>Client interview booked:</strong> ' + esc(SS.fmtDate(cand.clientInterview.at)) + ' · ' + esc(cand.clientInterview.mode) + (cand.clientInterview.place ? ' · ' + esc(cand.clientInterview.place) : '') + '</div>');
     else if (cand.clientSlots) acts.push('<div class="notice">Client offered ' + cand.clientSlots.options.length + ' interview slot(s); waiting for the candidate to choose.</div>');
+    if (isLead() || (me && String(cand.invitedBy || '').toLowerCase() === String(me.email || '').toLowerCase() && !cand.sharedAt))
+      acts.push('<button class="small secondary" data-a="delete" style="color:#b42318">Delete candidate</button>');
     $('cActions').innerHTML = acts.join(' ');
     renderAi(r);
     autoEvaluate();
@@ -694,6 +761,15 @@
     if (a === 'copyInvite') { copy(cand.inviteLink); return; }
     if (a === 'copyCard') { copy(cand.cardLink); return; }
     if (a === 'share') { share(b, false); return; }
+    if (a === 'wa' || a === 'mail') { resendInvite(cand, a, b).then(function (r) { if (r && r.extended) openCandidate(cand.candId); }); return; }
+    if (a === 'delete') {
+      deleteCandidate(cand, b).then(function (ok) {
+        if (!ok) return;
+        api('con.role.get', { roleId: cand.roleId || (candData.role && candData.role.roleId) }).then(function (x) { applyRole(x); SS.screen('scrRole'); tab('tabCandidates'); })
+          .catch(function () { home(); });
+      });
+      return;
+    }
     if (a === 'regret' && !confirm('Send the professional regret email to ' + cand.name + ' now?')) return;
     var action = { extend: 'con.candidate.extend', reset: 'con.candidate.reset', reopen: 'con.candidate.reopen', regret: 'con.candidate.regret' }[a];
     busy(b, true);
