@@ -891,6 +891,16 @@
       });
     });
   }
+  /** Speech models sometimes get stuck repeating a word or phrase ("candidate candidate candidate…").
+   *  Collapse any word or short phrase repeated 3+ times in a row to one copy, so word counts and pace stay accurate. */
+  function cleanTranscript(t) {
+    t = String(t || '').replace(/\s+/g, ' ').trim();
+    for (var n = 1; n <= 6; n++) {
+      var re = new RegExp('\\b((?:\\S+\\s+){' + (n - 1) + '}\\S+?)[,.]?(?:\\s+\\1[,.]?){2,}(?=\\s|$)', 'gi');
+      t = t.replace(re, '$1');
+    }
+    return t;
+  }
   function transcribeAll() {
     var answers = candData.answers.filter(function (a) { return a.fileId; });
     if (!answers.length) return Promise.reject(new Error('No answer videos are available to transcribe.'));
@@ -901,9 +911,9 @@
           progress('<div class="spinner"></div><p class="center">Transcribing answer ' + (i + 1) + ' of ' + answers.length + '…</p>');
           return api('con.media', { candId: cand.candId, fileId: a.fileId }, 120000)
             .then(function (m) { return toPcm16k(SS.base64ToBlob(m.base64, m.mime)); })
-            .then(function (pcm) { return pcm.length ? pipe(pcm, { chunk_length_s: 30, stride_length_s: 5 }) : { text: '' }; })
+            .then(function (pcm) { return pcm.length ? pipe(pcm, { chunk_length_s: 30, stride_length_s: 5, no_repeat_ngram_size: 4, repetition_penalty: 1.15 }) : { text: '' }; })
             .then(function (res) {
-              out[a.qNo] = String((res && res.text) || '').trim();
+              out[a.qNo] = cleanTranscript(String((res && res.text) || ''));
               var ta = document.querySelector('[data-tr="' + a.qNo + '"]'); if (ta) ta.value = out[a.qNo];
             });
         });
